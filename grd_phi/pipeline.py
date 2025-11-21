@@ -155,21 +155,39 @@ class GRDPhiPipeline(AnimateDiffPipeline):
             # Scheduler Step
             latents = self.scheduler.step(final_noise, t, latents).prev_sample
 
-        # 5. Decode Latents (With VAE Scaling Fix)
-        if not enable_phi_enhancement:
-             # Standard behavior
-            decoded = self.decode_latents(latents)
-        else:
-            # Enhanced decoding for high-variance latents
-            # Scale latents back up to VAE expectation
-            scaled_latents = latents / self.vae.config.scaling_factor
-            scaled_latents = scaled_latents.to(self.dtype)
-            
-            b, c, f, h, w_dim = scaled_latents.shape
-            scaled_latents = scaled_latents.permute(0, 2, 1, 3, 4).reshape(b*f, c, h, w_dim)
-            
-            image = self.vae.decode(scaled_latents, return_dict=False)[0]
-            image = (image / 2 + 0.5).clamp(0, 1)
-            decoded = image.cpu().permute(0, 2, 3, 1).float().numpy()
+        # 5. Decode Latents (Unified Sliced Decoding to prevent OOM)
+        # We manually decode in chunks to save VRAM, regardless of the mode.
+        
+        # Scale latents back up to VAE expectation
+        latents = latents / self.vae.config.scaling_factor
+        latents = latents.to(self.dtype)
+        
+        print(f"DEBUG: latents shape before decode: {latents.shape}")
 
+        b, c, f, h, w_dim = latents.shape
+        # Flatten to (B*F, C, H, W)
+        latents_flat = latents.permute(0, 2, 1, 3, 4).reshape(b * f, c, h, w_dim)
+        print(f"DEBUG: latents_flat shape: {latents_flat.shape}")
+        
+        decoded_frames = []
+        # Decode in chunks of 1 frame to be safe (or larger if memory allows, but 1 is safest)
+        chunk_size = 1 
+        
+        for i in range(0, latents_flat.shape[0], chunk_size):
+            batch_latents = latents_flat[i : i + chunk_size]
+            with torch.no_grad():
+                image = self.vae.decode(batch_latents, return_dict=False)[0]
+            decoded_frames.append(image)
+            
+        image = torch.cat(decoded_frames, dim=0)
+        print(f"DEBUG: image shape after cat: {image.shape}")
+        
+        # Post-processing
+        image = (image / 2 + 0.5).clamp(0, 1)
+        # (B*F, C, H, W) -> (B*F, H, W, C)
+        image = image.cpu().permute(0, 2, 3, 1).float().numpy()
+        print(f"DEBUG: final decoded shape: {image.shape}")
+        
+        decoded = image
+        
         return decoded
