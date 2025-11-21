@@ -39,10 +39,10 @@ class GRDPhiPipeline(AnimateDiffPipeline):
         )
         self.geometry_engine = None
 
-    def _init_geometry_engine(self):
+    def _init_geometry_engine(self, device):
         """Lazy initialization of the geometry engine to handle device placement."""
-        if self.geometry_engine is None or self.geometry_engine.device != self.device:
-            self.geometry_engine = ManifoldGeometry(self.device, self.dtype)
+        if self.geometry_engine is None or self.geometry_engine.device != device:
+            self.geometry_engine = ManifoldGeometry(device, self.dtype)
 
     @torch.no_grad()
     def generate_grd(
@@ -65,18 +65,19 @@ class GRDPhiPipeline(AnimateDiffPipeline):
         """
         Runs the diffusion loop with GRD-Phi Manifold intervention.
         """
-        self._init_geometry_engine()
-        generator = torch.Generator(self.device).manual_seed(seed)
+        device = self._execution_device
+        self._init_geometry_engine(device)
+        generator = torch.Generator(device).manual_seed(seed)
         
         # 1. Prepare Timesteps
-        self.scheduler.set_timesteps(num_inference_steps, device=self.device)
+        self.scheduler.set_timesteps(num_inference_steps, device=device)
         timesteps = self.scheduler.timesteps
 
         # 2. Prepare Latents
         latents = torch.randn(
             (1, 4, num_frames, height // 8, width // 8),
             generator=generator,
-            device=self.device,
+            device=device,
             dtype=self.dtype
         )
         latents = latents * self.scheduler.init_noise_sigma
@@ -87,7 +88,7 @@ class GRDPhiPipeline(AnimateDiffPipeline):
         elif negative_prompt is None: negative_prompt = [""] * len(prompt)
 
         pos_embeds, neg_embeds = self.encode_prompt(
-            prompt, self.device, 1, True, negative_prompt
+            prompt, device, 1, True, negative_prompt
         )
         
         # Handle batching for frames
@@ -116,7 +117,6 @@ class GRDPhiPipeline(AnimateDiffPipeline):
             # Base Guidance
             guidance_vec = (noise_cond - noise_uncond).float()
 
-            # === GRD-PHI INTERVENTION ===
             if enable_phi_enhancement:
                 # Calculate Structure Tensor
                 s_energy, t_energy = self.geometry_engine.compute_structure_tensor(noise_cond)
@@ -148,6 +148,9 @@ class GRDPhiPipeline(AnimateDiffPipeline):
                 final_noise = noise_uncond + (dynamic_cfg * refined_guidance)
             else:
                 final_noise = noise_uncond + (guidance_scale * guidance_vec)
+
+            # Ensure final_noise is in the correct dtype (e.g. float16) to avoid errors in next UNet pass
+            final_noise = final_noise.to(dtype=self.dtype)
 
             # Scheduler Step
             latents = self.scheduler.step(final_noise, t, latents).prev_sample
