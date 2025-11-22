@@ -1,4 +1,5 @@
 import torch
+import torch.nn.functional as F
 import numpy as np
 from typing import Optional, Union, List, Callable, Dict, Any
 from diffusers import AnimateDiffPipeline, MotionAdapter
