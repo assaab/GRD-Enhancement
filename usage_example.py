@@ -27,7 +27,7 @@ prompt = "Macro shot of a mechanical owl with golden gears, steam punk, hyperrea
 neg = "blur, noise, lowres, cartoon"
 
 # 5. Generate with Logic ENABLED
-print("Generating with GRD-Phi Logic...")
+print("Generating with GRD-Phi Logic (Standard)...")
 frames_enhanced = pipe.generate_grd(
     prompt=prompt,
     negative_prompt=neg,
@@ -49,3 +49,46 @@ frames_standard = pipe.generate_grd(
     seed=999
 )
 create_gif(frames_standard, "output_standard.gif")
+
+# 7. Generate ULTRA FAST (LCM + GRD)
+print("Generating Ultra Fast Output (LCM + GRD)...")
+
+# Load LCM LoRA
+try:
+    from diffusers import LCMScheduler
+    pipe.load_lora_weights("latent-consistency/lcm-lora-sdv1-5", adapter_name="lcm")
+    pipe.scheduler = LCMScheduler.from_config(pipe.scheduler.config)
+
+    frames_fast = pipe.generate_grd(
+        prompt=prompt,
+        negative_prompt=neg,
+        num_inference_steps=8, # <--- Only 8 steps!
+        guidance_scale=1.5,    # LCM needs low guidance
+        enable_phi_enhancement=True,
+        sharpness_gain=3.0,    # Boost sharpness slightly more for LCM
+        grd_step_frequency=1,  # Run every step since we only have 8
+        seed=999,
+        cross_attention_kwargs={"scale": 1.0} # Enable LoRA
+    )
+    create_gif(frames_fast, "output_grd_fast.gif")
+except ImportError:
+    print("Skipping LCM test: diffusers or LoRA not found.")
+
+# 8. Generate PYRAMIDAL GEOMETRIC ITO (High Quality)
+print("Generating Pyramidal Geometric ITO (High Quality)...")
+# Reload standard scheduler if LCM was used
+pipe.scheduler = EulerAncestralDiscreteScheduler.from_config(pipe.scheduler.config)
+# Disable LoRA if it was loaded
+if "lcm" in pipe.get_active_adapters():
+    pipe.disable_lora()
+
+frames_pyramidal = pipe.generate_grd(
+    prompt=prompt,
+    negative_prompt=neg,
+    num_inference_steps=30,
+    enable_phi_enhancement=True,
+    enable_pyramidal=True, # <--- The New Mode
+    pyramidal_scale_factor=1.5,
+    seed=999
+)
+create_gif(frames_pyramidal, "output_grd_pyramidal.gif")
