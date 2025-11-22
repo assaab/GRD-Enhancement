@@ -29,7 +29,15 @@ class ManifoldGeometry:
         self.k_t[0,0,0,0,0] = -0.5
         self.k_t[0,0,2,0,0] = 0.5
 
-    def compute_structure_tensor(self, latents: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    # Attempt to compile the function for speedup
+    try:
+        import torch._dynamo
+        _compile = torch.compile
+    except:
+        def _compile(func): return func
+
+    @_compile
+    def compute_structure_tensor(self, latents: torch.Tensor, downsample_factor: int = 1) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Computes the Eigen-Energy of the Structure Tensor.
         
@@ -42,6 +50,16 @@ class ManifoldGeometry:
         """
         # We strictly compute gradients in float32 to avoid underflow
         x = latents.float()
+        
+        # === DOWNSAMPLING ===
+        if downsample_factor > 1:
+            # x is (B, C, F, H, W)
+            # We only downsample spatial dimensions H, W
+            b, c, f, h, w = x.shape
+            # Reshape to (B*C*F, 1, H, W) for 2D interpolation or use 3D if supported well
+            # 3D interpolate is (B, C, D, H, W). We can use that.
+            x = F.interpolate(x, scale_factor=(1.0, 1.0/downsample_factor, 1.0/downsample_factor), mode='trilinear', align_corners=False)
+            
         b, c, f, h, w = x.shape
         x_vol = x.reshape(b*c, 1, f, h, w)
         
@@ -70,4 +88,9 @@ class ManifoldGeometry:
         s_energy = s_energy.reshape(b, c, f, h, w).mean(dim=1, keepdim=True)
         t_energy = t_energy.reshape(b, c, f, h, w).mean(dim=1, keepdim=True)
         
+        # === UPSAMPLING ===
+        if downsample_factor > 1:
+             s_energy = F.interpolate(s_energy, size=(latents.shape[2], latents.shape[3], latents.shape[4]), mode='trilinear', align_corners=False)
+             t_energy = F.interpolate(t_energy, size=(latents.shape[2], latents.shape[3], latents.shape[4]), mode='trilinear', align_corners=False)
+
         return s_energy, t_energy

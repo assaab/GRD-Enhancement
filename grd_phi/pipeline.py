@@ -60,6 +60,8 @@ class GRDPhiPipeline(AnimateDiffPipeline):
         sharpness_gain: float = 2.5,   # Boosts high-freq details
         coherence_gain: float = 1.5,   # Penalizes flicker
         noise_injection: float = 0.35, # Injects texture into flat regions
+        grd_step_frequency: int = 2,   # Run GRD every N steps
+        grd_downsample_factor: int = 2, # Downsample factor for structure tensor
         **kwargs,
     ):
         """
@@ -98,6 +100,11 @@ class GRDPhiPipeline(AnimateDiffPipeline):
 
         logger.info(f"Starting GRD-Phi Generation. Enhanced={enable_phi_enhancement}")
 
+        # Cache for skipped steps
+        cached_sharpness = None
+        cached_stability = None
+        cached_texture_mask = None
+
         # 4. Denoising Loop
         for i, t in enumerate(timesteps):
             # Expansion for CFG
@@ -118,24 +125,34 @@ class GRDPhiPipeline(AnimateDiffPipeline):
             guidance_vec = (noise_cond - noise_uncond).float()
 
             if enable_phi_enhancement:
-                # Calculate Structure Tensor
-                s_energy, t_energy = self.geometry_engine.compute_structure_tensor(noise_cond)
+                # Check if we should run GRD this step
+                should_run_grd = (i % grd_step_frequency == 0)
                 
-                # Normalize Maps
-                s_map = s_energy / (s_energy.mean() + 1e-6)
-                t_map = t_energy / (t_energy.mean() + 1e-6)
+                if should_run_grd or cached_sharpness is None:
+                    # Calculate Structure Tensor
+                    s_energy, t_energy = self.geometry_engine.compute_structure_tensor(noise_cond, downsample_factor=grd_downsample_factor)
+                    
+                    # Normalize Maps
+                    s_map = s_energy / (s_energy.mean() + 1e-6)
+                    t_map = t_energy / (t_energy.mean() + 1e-6)
+                    
+                    # Logarithmic Sharpness (Weber-Fechner Law)
+                    # Boosts existing edges naturally
+                    cached_sharpness = 1.0 + (torch.log1p(s_map) * sharpness_gain * 0.1)
+                    
+                    # Temporal Stability
+                    # Dampens regions with excessive, non-structural motion
+                    cached_stability = torch.exp(-t_map * 0.1 * coherence_gain)
+                    
+                    # Spectral Injection (Nano Banana Logic)
+                    # Injects orthogonal noise into flat regions to induce texture
+                    cached_texture_mask = torch.exp(-s_map)
                 
-                # Logarithmic Sharpness (Weber-Fechner Law)
-                # Boosts existing edges naturally
-                sharpness_matrix = 1.0 + (torch.log1p(s_map) * sharpness_gain * 0.1)
+                # Use cached values (or newly computed ones)
+                sharpness_matrix = cached_sharpness
+                stability_matrix = cached_stability
+                texture_mask = cached_texture_mask
                 
-                # Temporal Stability
-                # Dampens regions with excessive, non-structural motion
-                stability_matrix = torch.exp(-t_map * 0.1 * coherence_gain)
-                
-                # Spectral Injection (Nano Banana Logic)
-                # Injects orthogonal noise into flat regions to induce texture
-                texture_mask = torch.exp(-s_map)
                 random_texture = torch.randn_like(guidance_vec) * noise_injection
                 
                 # Apply Composite
